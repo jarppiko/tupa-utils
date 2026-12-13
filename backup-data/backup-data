@@ -2,16 +2,17 @@
 
 set -euo pipefail
 
-VERSION="0.4.0"
+VERSION="0.4.1"
 
 ## Params
 
 CONFIG=~/.config/backup-data
-DATE=$(date '+%F'); readonly DATE
+DATE=$(date '+%F')
+readonly DATE
 LOG="${HOME}/backup-data.log_${DATE}"
 CURRENT="current"
 SNAPSHOTS="snapshots"
-DEVICE=""                   # Empty on purpose, set in CONFIG
+DEVICE="" # Empty on purpose, set in CONFIG
 PARTITION="1"
 IS_LUKS=""
 LUKS_DEV="securebackup"
@@ -27,22 +28,22 @@ KEYFILE=""
 ## Functions
 
 help() {
-    echo "backup-data [-hu] [-v|q] [-c CONFIG] [-d DEVICE] [-m MOUNT_POINT] [-t TARGET_DIR] SOURCE [SOURCE1..]"
-    printf "\nSynchronizes (rsync) SOURCE.. to TARGET_DIR/current and rotates snapshots.\n"
-    echo "Uses Btrfs snapshots were available."
-    echo -e "\t-h\t\tDisplay help"
-    echo -e "\t-q\t\tQuiet operations"
-    echo -e "\t-v\t\tVerbose operations"
-    echo -e "\t-u\t\tUmount backup disk after backup"
-    echo -e "\t-l\t\tLeave backup disk mounted after backup"
-    echo -e "\t-d DEVICE\tDevice to mount)"
-    echo -e "\t-k KEYFILE\tKeyfile to unlock an encrypted device (default: ${KEYFILE:-none})"
-    echo -e "\t-m MOUNT_POINT\tMount point for DEVICE (default: ${MOUNT_POINT})"
-    echo -e "\t-t TARGET_DIR\tTarget dir base for the backups (default: ${TARGET_DIR})"
+  echo "backup-data [-hu] [-v|q] [-c CONFIG] [-d DEVICE] [-m MOUNT_POINT] [-t TARGET_DIR] SOURCE [SOURCE1..]"
+  printf "\nSynchronizes (rsync) SOURCE.. to TARGET_DIR/current and rotates snapshots.\n"
+  echo "Uses Btrfs snapshots were available."
+  echo -e "\t-h\t\tDisplay help"
+  echo -e "\t-q\t\tQuiet operations"
+  echo -e "\t-v\t\tVerbose operations"
+  echo -e "\t-u\t\tUmount backup disk after backup"
+  echo -e "\t-l\t\tLeave backup disk mounted after backup"
+  echo -e "\t-d DEVICE\tDevice to mount (e.g. /dev/sdd)"
+  echo -e "\t-k KEYFILE\tKeyfile to unlock an encrypted device (default: ${KEYFILE:-none})"
+  echo -e "\t-m MOUNT_POINT\tMount point for DEVICE (default: ${MOUNT_POINT})"
+  echo -e "\t-t TARGET_DIR\tTarget dir base for the backups (default: ${TARGET_DIR})"
 
-    echo "Version ${VERSION}"
+  echo "Version ${VERSION}"
 
-    exit 0
+  exit 0
 }
 
 is_verbose() {
@@ -59,7 +60,6 @@ error() {
   exit 1
 }
 
-
 # Read config file
 if [ -f "${CONFIG}" ]; then
   # shellcheck disable=SC1090
@@ -72,58 +72,56 @@ if [ -z "${DEVICE}" ]; then
 fi
 
 # shellcheck disable=SC2220
-while getopts 'hqlvud:k:m:t:' option
-do
+while getopts 'hqlvud:k:m:t:' option; do
   case "$option" in
-    h)
-      help
-      ;;
-    q)
-      VERBOSE=(-q)
-      ;;
-    v)
-      VERBOSE=(-v)
-      ;;
-    u)
-      UMOUNT="yes"
-      ;;
-    l)
-	  UMOUNT=""
-      ;;
-    d)
-      DEVICE="${OPTARG}"
-      ;;
-    k)
-      KEYFILE="${OPTARG}"
-      ;;
-    m)
-      MOUNT_POINT="${OPTARG}"
-      ;;
-    t)
-      TARGET_DIR="${OPTARG}"
-      ;;
+  h)
+    help
+    ;;
+  q)
+    VERBOSE=(-q)
+    ;;
+  v)
+    VERBOSE=(-v)
+    ;;
+  u)
+    UMOUNT="yes"
+    ;;
+  l)
+    UMOUNT=""
+    ;;
+  d)
+    DEVICE="${OPTARG}"
+    ;;
+  k)
+    KEYFILE="${OPTARG}"
+    ;;
+  m)
+    MOUNT_POINT="${OPTARG}"
+    ;;
+  t)
+    TARGET_DIR="${OPTARG}"
+    ;;
   esac
 done
 
 # target/source dirs
-shift $((OPTIND-1))
-SOURCES=( "$@" )
+shift $((OPTIND - 1))
+SOURCES=("$@")
 
-if (( ${#SOURCES[@]} < 1 )); then
+if ((${#SOURCES[@]} < 1)); then
   >&2 echo "ERROR: No SOURCE(s) given"
   help
 fi
 
 ################################### Subs ##############################################
 
-
 ## Sleep 3 seconds and print "wait dots"
 do_sleep() {
-  not_quiet && echo -n "$1 "  | tee -a "${LOG}"
+  not_quiet && echo -n "$1 " | tee -a "${LOG}"
   # shellcheck disable=SC2034
-  for i in 1 2 3 ; do
+  for i in 1 2 3; do
     sleep 2s
-    not_quiet && echo -n "."  | tee -a "${LOG}"
+    not_quiet && echo -n "." | tee -a "${LOG}"
   done
   echo | tee -a "${LOG}"
 }
@@ -134,7 +132,6 @@ check_backup_mount() {
   return 1
 }
 
-
 mount_backup_disk() {
   # detect if DEVICE contains a partion table
   if blkid --match-token PTTYPE="gpt" "${DEVICE}"; then
@@ -144,7 +141,9 @@ mount_backup_disk() {
   if cryptsetup isLuks "${DEVICE}"; then
     IS_LUKS="yes"
     {
-      if [ -n "${KEYFILE}" ]; then
+      if [ -b "/dev/mapper/${LUKS_DEV}" ] || [ -L "/dev/mapper/${LUKS_DEV}" ]; then
+        not_quiet && echo "LUKS device ${LUKS_DEV} is open already"
+      elif [ -n "${KEYFILE}" ]; then
         not_quiet && echo "Opening LUKS device ${DEVICE} with key file ${KEYFILE} as ${LUKS_DEV}"
         cryptsetup "${VERBOSE[@]}" luksOpen --key-file "${KEYFILE}" "${DEVICE}" "${LUKS_DEV}"
       else
@@ -160,7 +159,7 @@ mount_backup_disk() {
       not_quiet && echo "Mounting ${DEVICE} to ${MOUNT_POINT}"
       mount -o "${MOUNT_OPTS}" "${DEVICE}" "${MOUNT_POINT}"
       not_quiet && echo "Device mounted successfully"
-    }  2>&1 | tee -a "${LOG}"
+    } 2>&1 | tee -a "${LOG}"
   fi
 }
 
@@ -201,7 +200,7 @@ touch_stamp() {
   STAMP="$(echo "$1" | tr / _ | tr \  _ | sed 's/^_//')"
   STAMP="${TARGET_DIR}/${STAMP}"
 
-  date > "${STAMP}"
+  date >"${STAMP}"
 }
 
 do_btrfs_snapshot() {
@@ -218,13 +217,12 @@ do_btrfs_snapshot() {
       mv "${SNAPSHOT_BASE}/${SNAPSHOT_NAME}" "${SNAPSHOT_BASE}/${SNAPSHOT_NAME}_${TIME}" && echo "Old snapshot '${SNAPSHOT_BASE}/${SNAPSHOT_NAME}' renamed"
     fi
 
-    btrfs "${VERBOSE[@]}" subvolume snapshot "${SUBVOL}" "${SNAPSHOT_BASE}/${SNAPSHOT_NAME}" || echo "Error in creating btrfs snapshot $SNAPSHOT_NAME"  > /dev/stderr
+    btrfs "${VERBOSE[@]}" subvolume snapshot "${SUBVOL}" "${SNAPSHOT_BASE}/${SNAPSHOT_NAME}" || echo "Error in creating btrfs snapshot $SNAPSHOT_NAME" >/dev/stderr
   else
-    echo "Cannot find snapshot base dir: ${SNAPSHOT_BASE}" > /dev/stderr
+    echo "Cannot find snapshot base dir: ${SNAPSHOT_BASE}" >/dev/stderr
     exit 5
   fi
 }
-
 
 # Check if filesystem is btrfs
 is_btrfs() {
@@ -246,7 +244,6 @@ is_btrfs() {
 # echo "------  $DIR CHECKSUMS END --------------" | tee -a "${LOG}"
 #}
 
-
 do_backup() {
   local SRC
   local BASENAME
@@ -258,10 +255,10 @@ do_backup() {
   DST="${2:-$BASENAME}"
   DST_FULL="${TARGET_DIR}/${CURRENT}/${DST}"
 
-  echo "--------------------------------------------------------"  | tee -a "${LOG}"
-  echo "SRC: $SRC"  | tee -a "${LOG}"
-  echo "DST: ${DST_FULL}"  | tee -a "${LOG}"
-  echo "--------------------------------------------------------"  | tee -a "${LOG}"
+  echo "--------------------------------------------------------" | tee -a "${LOG}"
+  echo "SRC: $SRC" | tee -a "${LOG}"
+  echo "DST: ${DST_FULL}" | tee -a "${LOG}"
+  echo "--------------------------------------------------------" | tee -a "${LOG}"
 
   # LOG=$(echo -n $SRC | tr / _ | sed s/^_//).log_${DATE}
   # BACKUP_LOG="${LOG}_$(basename $SRC)_${DATE}.log"
@@ -273,7 +270,7 @@ do_backup() {
       EXCLUDE=()
 
       if [[ -f "${SRC}/${EXCLUDE_FILE}" ]]; then
-        EXCLUDE=( "--exclude-from=${SRC}/${EXCLUDE_FILE}" )
+        EXCLUDE=("--exclude-from=${SRC}/${EXCLUDE_FILE}")
       fi
 
       if is_btrfs "${DST_FULL}"; then
@@ -286,25 +283,25 @@ do_backup() {
       else
         local RSYNC_BACKUP_DIR
         RSYNC_BACKUP_DIR="${BACKUP_ROOT}/${SNAPSHOTS}/${DST}/${DATE}/"
-        not_quiet &&  echo "rsync -ab" "${VERBOSE[@]}" "${EXCLUDE[@]}" --delete --backup-dir="${RSYNC_BACKUP_DIR}" "${SRC}/" "${DST_FULL}"
+        not_quiet && echo "rsync -ab" "${VERBOSE[@]}" "${EXCLUDE[@]}" --delete --backup-dir="${RSYNC_BACKUP_DIR}" "${SRC}/" "${DST_FULL}"
         rsync -ab "${VERBOSE[@]}" "${EXCLUDE[@]}" --delete --backup-dir="${RSYNC_BACKUP_DIR}" "${SRC}/" "${DST_FULL}"
         touch_stamp "$SRC"
         #sync
       fi
     } 2>&1 | tee -a "${LOG}"
 
-# BROKEN    verify_checksums "${DST_FULL}"
+    # BROKEN    verify_checksums "${DST_FULL}"
   else
-    echo "Cannot find ${DST_FULL}. Directory does not exist."  | tee -a "${LOG}"
+    echo "Cannot find ${DST_FULL}. Directory does not exist." | tee -a "${LOG}"
     exit 1
   fi
-  echo "--------------------------------------------------------"  | tee -a "${LOG}"
+  echo "--------------------------------------------------------" | tee -a "${LOG}"
 }
 
 check_disk_space() {
   DU=$(df --output=pcent "${MOUNT_POINT}" | tail -1 | tr -d ' %')
   not_quiet && echo "${DU}% is backup disk (${MOUNT_POINT}) is in use" | tee -a "${LOG}"
-  if  (( DU > 90 )); then
+  if ((DU > 90)); then
     echo "Disk is too full, pls create space" | tee -a "${LOG}"
     exit 3
   fi
