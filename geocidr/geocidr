@@ -191,7 +191,7 @@ tmp=$(mktemp "$out_dir/.geocidr.XXXXXX")
   echo "# geocidr $query${city:+ $city} (${family[*]:-all families}) $(date -u +%Y-%m-%dT%H:%MZ)"
   printf '%s\n' "$out"
 } > "$tmp"
-chmod 0644 "$tmp"
+chmod "$(printf '%o' $(( 0666 & ~$(umask) )))" "$tmp"
 mv -- "$tmp" "$out_dir/$name"
 tmp=""
 # then drop older file(s) with the same NOTE; the new one is already in place
