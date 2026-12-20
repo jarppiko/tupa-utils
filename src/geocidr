@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
+shopt -s extglob
 
 # geocidr: print or store CIDRs (one per line) for a country, a city or an ASN,
 # from MaxMind GeoLite2 .mmdb files via mmdbio; manage dynamic-NOTE-EXPIRY.cidr files.
+VERSION=0.2
 
 usage() {
   cat >&2 <<'EOF'
@@ -32,7 +34,9 @@ Examples:
   geocidr -e 2027-03-01 AS1759
   geocidr -L
   geocidr -C -n ski
+
 EOF
+  printf 'Version %s\n' "${VERSION}"
   exit 2
 }
 
@@ -71,6 +75,16 @@ list_dynamic() { # $1 = DIR
   done
 }
 
+
+list_static() { # $1 = DIR
+  local f
+  printf '%-30s %6s\n' NOTE LINES
+  for f in "$1"/static-*.cidr; do
+    printf '%-30s %6s\n' "$(note_of "$f")" \
+      "$(grep -cv '^[[:space:]]*\(#\|$\)' "$f" || true)"
+  done
+}
+
 # ---- options ----------------------------------------------------------------
 shopt -s nullglob
 db_dir=${GEOCIDR_DB_DIR:-/var/lib/GeoIP}
@@ -78,8 +92,9 @@ family=(--family 4)
 registered=0
 out_dir=${GEOCIDR_CIDR_DIR:-/var/lib/asnlookup}
 write=0 clear=0 list=0 ttl="" when="" note=""
+static=0
 
-while getopts "46ard:wo:t:e:n:CLh" opt; do
+while getopts "s46ard:wo:t:e:n:CLh" opt; do
   case $opt in
     4) family=(--family 4) ;;
     6) family=(--family 6) ;;
@@ -88,6 +103,7 @@ while getopts "46ard:wo:t:e:n:CLh" opt; do
     d) db_dir=$OPTARG ;;
     w) write=1 ;;
     o) out_dir=$OPTARG ;;
+    s) static=1 ;;
     t) ttl=$OPTARG; write=1 ;;
     e) when=$OPTARG; write=1 ;;
     n) note=$OPTARG; write=1 ;;
@@ -98,8 +114,12 @@ while getopts "46ard:wo:t:e:n:CLh" opt; do
 done
 shift $((OPTIND - 1))
 
-if [[ -n $note && ! $note =~ ^[A-Za-z0-9._-]+$ ]]; then
-  die "NOTE may only contain letters, digits, '.', '_' and '-'"
+if [[ -n $note ]]; then
+  if [[ ! $note =~ ^[A-Za-z0-9._-\ ]+$ ]]; then
+    die "NOTE may only contain letters, digits, '.', '_', '-' and spaces"
+  else
+    note=${note//+( )/-}
+  fi
 fi
 
 # ---- management modes -------------------------------------------------------
@@ -107,8 +127,21 @@ if (( clear || list )); then
   (( clear + list == 1 )) || die "use either -C or -L, not both"
   (( $# == 0 )) || die "-C and -L take no QUERY"
   [[ -d $out_dir ]] || die "$out_dir is not a directory"
-  if (( clear )); then remove_dynamic "$out_dir" "$note"; else list_dynamic "$out_dir"; fi
+  if (( clear )); then
+    remove_dynamic "$out_dir" "$note"
+  else
+    printf '%s\n'   "Dynamic CIDRs -------------"
+    list_dynamic "$out_dir"
+    printf '\n%s\n' "Static CIDRs --------------"
+    list_static "$out_dir"
+  fi
   exit 0
+fi
+
+# --- check params ------------------------------------------------------------
+
+if (( static == 1 )) && [[ -n "${ttl}${when}" ]]; then
+  die "do not set -t or -e with -s (static)"
 fi
 
 # ---- query ------------------------------------------------------------------
@@ -171,7 +204,9 @@ fi
 note=${note:-$default_note}
 
 if [[ $ttl == never ]]; then
-  name="dynamic-$note.cidr"
+  name="dynamic-${note}.cidr"
+elif (( static == 1 )); then
+  name="static-${note}.cidr"
 else
   if [[ -z $when ]]; then
     [[ ${ttl:-14d} =~ ^([0-9]+)([mhdw])$ ]] || die "bad TTL '$ttl' (e.g. 30m, 12h, 14d, 2w, never)"
