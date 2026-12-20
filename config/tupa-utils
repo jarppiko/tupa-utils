@@ -1,4 +1,0 @@
-## tupa-utils config
-
-# root for backups and snapshots
-BACKUP_ROOT=/home/backup/localhost
