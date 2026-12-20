@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# geocidr: print or store CIDRs (one per line) for a country, a city or an ASN,
+# from MaxMind GeoLite2 .mmdb files via mmdbio; manage dynamic-NOTE-EXPIRY.cidr files.
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  geocidr [-4|-6|-a] [-r] [-d DB_DIR] [-o DIR [-t TTL | -e WHEN] [-n NOTE]] QUERY [CITY]
+  geocidr -C DIR [-n NOTE]          remove dynamic files (all, or one NOTE)
+  geocidr -L DIR                    list dynamic files with expiry and size
+
+QUERY     country ISO code (FI) or English name ("Finland"), case-insensitive,
+          or ASN(s): 1759, AS1759, AS1759,AS719
+CITY      English city name as in MaxMind ("Breuil-Cervinia"); countries only
+
+  -4 | -6 | -a  IPv4 only (default) | IPv6 only | both
+  -r        countries: also match the *registered* country (output not aggregated)
+  -d DIR    GeoLite2-*.mmdb directory (default: $GEOIP_DB_DIR or /var/lib/GeoIP)
+  -o DIR    write DIR/dynamic-NOTE-YYYY-MM-DD_HHMM.cidr (UTC) instead of stdout;
+            replaces an existing file with the same NOTE
+  -t TTL    lifetime: 30m, 12h, 14d, 2w, or "never" (default 14d)
+  -e WHEN   absolute expiry, anything GNU date parses ("2027-03-01 12:00 UTC")
+  -n NOTE   label in the file name [A-Za-z0-9._-]; default derived from QUERY
+
+Examples:
+  geocidr FI
+  geocidr -o /var/lib/asnlookup -t 2w -n ski Italy Breuil-Cervinia
+  geocidr -o /var/lib/asnlookup -e 2027-03-01 AS1759
+  geocidr -L /var/lib/asnlookup
+  geocidr -C /var/lib/asnlookup -n ski
+EOF
+  exit 2
+}
+
+die() { echo "geocidr: $*" >&2; exit 1; }
+
+# ---- dynamic file helpers ---------------------------------------------------
+# File name: dynamic-NOTE-YYYY-MM-DD_HHMM.cidr, or dynamic-NOTE.cidr (never expires)
+stamp_re='^dynamic-(.+)-([0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{4})\.cidr$'
+
+note_of() { # $1 = file name -> NOTE
+  local b=${1##*/}
+  if [[ $b =~ $stamp_re ]]; then echo "${BASH_REMATCH[1]}"
+  else b=${b#dynamic-}; echo "${b%.cidr}"; fi
+}
+
+expiry_of() { # $1 = file name -> "YYYY-MM-DD_HHMM" or "never"
+  local b=${1##*/}
+  if [[ $b =~ $stamp_re ]]; then echo "${BASH_REMATCH[2]}"; else echo never; fi
+}
+
+remove_dynamic() { # $1 = DIR, $2 = NOTE or "" for all, $3 = file to keep
+  local f
+  for f in "$1"/dynamic-*.cidr; do
+    [[ -z $2 || $(note_of "$f") == "$2" ]] || continue
+    [[ $f == "${3:-}" ]] && continue
+    rm -f -- "$f"; echo "removed: $f" >&2
+  done
+}
+
+list_dynamic() { # $1 = DIR
+  local f
+  printf '%-30s %-16s %6s\n' NOTE "EXPIRY (UTC)" LINES
+  for f in "$1"/dynamic-*.cidr; do
+    printf '%-30s %-16s %6s\n' "$(note_of "$f")" "$(expiry_of "$f")" \
+      "$(grep -cv '^[[:space:]]*\(#\|$\)' "$f" || true)"
+  done
+}
+
+# ---- options ----------------------------------------------------------------
+shopt -s nullglob
+db_dir=${GEOIP_DB_DIR:-/var/lib/GeoIP}
+family=(--family 4)
+registered=0
+out_dir="" ttl="" when="" note="" clear_dir="" list_dir=""
+
+while getopts "46ard:o:t:e:n:C:L:h" opt; do
+  case $opt in
+    4) family=(--family 4) ;;
+    6) family=(--family 6) ;;
+    a) family=() ;;
+    r) registered=1 ;;
+    d) db_dir=$OPTARG ;;
+    o) out_dir=$OPTARG ;;
+    t) ttl=$OPTARG ;;
+    e) when=$OPTARG ;;
+    n) note=$OPTARG ;;
+    C) clear_dir=$OPTARG ;;
+    L) list_dir=$OPTARG ;;
+    *) usage ;;
+  esac
+done
+shift $((OPTIND - 1))
+
+if [[ -n $note && ! $note =~ ^[A-Za-z0-9._-]+$ ]]; then
+  die "NOTE may only contain letters, digits, '.', '_' and '-'"
+fi
+
+# ---- management modes -------------------------------------------------------
+if [[ -n $clear_dir ]]; then
+  [[ -d $clear_dir ]] || die "$clear_dir is not a directory"
+  remove_dynamic "$clear_dir" "$note"
+  exit 0
+fi
+if [[ -n $list_dir ]]; then
+  [[ -d $list_dir ]] || die "$list_dir is not a directory"
+  list_dynamic "$list_dir"
+  exit 0
+fi
+
+# ---- query ------------------------------------------------------------------
+[[ $# -ge 1 && $# -le 2 ]] || usage
+query=$1
+city=${2:-}
+
+# Digits (optionally AS-prefixed, comma-separated) = ASN. Note: "AS" alone is
+# American Samoa, so only AS followed by digits counts as an ASN.
+if [[ ${query^^} =~ ^(AS)?[0-9]+(,(AS)?[0-9]+)*$ ]]; then
+  [[ -z $city ]] || die "CITY can't be combined with an ASN"
+  (( registered == 0 )) || die "-r applies to countries only"
+  asns=${query^^}
+  asns=${asns//AS/}
+  db=$db_dir/GeoLite2-ASN.mmdb
+  wheres=("autonomous_system_number=$asns")
+  default_note="as${asns//,/-as}"
+else
+  # 2 letters = ISO code, anything else = English country name
+  if [[ $query =~ ^[A-Za-z]{2}$ ]]; then key=iso_code; else key=names.en; fi
+  db=$db_dir/GeoLite2-City.mmdb
+  [[ -z $city && -f $db_dir/GeoLite2-Country.mmdb ]] && db=$db_dir/GeoLite2-Country.mmdb
+  wheres=("country.$key=$query")
+  (( registered )) && wheres+=("registered_country.$key=$query")
+  default_note=${query,,}${city:+-${city,,}}
+  default_note=${default_note//[^a-z0-9._-]/-}
+fi
+[[ -f $db ]] || die "$db not found"
+
+where_city=()
+[[ -n $city ]] && where_city=(--where "city.names.en=$city")
+# Several result sets are combined with -r, so keep networks as stored:
+# aggregated output of one query could overlap networks of another.
+agg=()
+(( registered )) && agg=(--aggregate=false)
+
+errf=$(mktemp)
+tmp=""
+trap 'rm -f "$errf" ${tmp:+"$tmp"}' EXIT
+
+run() { # $1 = one --where expression
+  if ! mmdbio export --db "$db" -f cidr "${family[@]}" "${agg[@]}" \
+      --where "$1" "${where_city[@]}" 2>"$errf"; then
+    grep -v '^Exported ' "$errf" >&2 || true
+    exit 1
+  fi
+}
+
+out=$(for w in "${wheres[@]}"; do run "$w"; done | sort -u -V)
+[[ -n $out ]] || die "no networks matched (check spelling; a city needs its country)"
+
+if [[ -z $out_dir ]]; then
+  [[ -z $ttl && -z $when && -z $note ]] || die "-t, -e and -n need -o DIR"
+  printf '%s\n' "$out"
+  exit 0
+fi
+
+# ---- write dynamic file -----------------------------------------------------
+[[ -d $out_dir ]] || die "$out_dir is not a directory"
+[[ -n $ttl && -n $when ]] && die "use either -t or -e, not both"
+note=${note:-$default_note}
+
+if [[ $ttl == never ]]; then
+  name="dynamic-$note.cidr"
+else
+  if [[ -z $when ]]; then
+    [[ ${ttl:-14d} =~ ^([0-9]+)([mhdw])$ ]] || die "bad TTL '$ttl' (e.g. 30m, 12h, 14d, 2w, never)"
+    case ${BASH_REMATCH[2]} in
+      m) unit=minutes ;; h) unit=hours ;; d) unit=days ;; w) unit=weeks ;;
+    esac
+    when="+${BASH_REMATCH[1]} $unit"
+  fi
+  exp=$(date -u -d "$when" +%Y-%m-%d_%H%M 2>/dev/null) || die "can't parse expiry '$when'"
+  [[ ${exp//[^0-9]/} > $(date -u +%Y%m%d%H%M) ]] || die "expiry $exp UTC is not in the future"
+  name="dynamic-$note-$exp.cidr"
+fi
+
+# same-filesystem temp + mv: readers never see a partial file
+tmp=$(mktemp "$out_dir/.geocidr.XXXXXX")
+{
+  echo "# geocidr $query${city:+ $city} (${family[*]:-all families}) $(date -u +%Y-%m-%dT%H:%MZ)"
+  printf '%s\n' "$out"
+} > "$tmp"
+chmod 0644 "$tmp"
+mv -- "$tmp" "$out_dir/$name"
+tmp=""
+# then drop older file(s) with the same NOTE; the new one is already in place
+remove_dynamic "$out_dir" "$note" "$out_dir/$name"
+echo "wrote $(wc -l <<<"$out") networks to $out_dir/$name" >&2
