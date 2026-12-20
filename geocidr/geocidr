@@ -7,9 +7,9 @@ set -euo pipefail
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  geocidr [-4|-6|-a] [-r] [-d DB_DIR] [-o DIR [-t TTL | -e WHEN] [-n NOTE]] QUERY [CITY]
-  geocidr -C DIR [-n NOTE]          remove dynamic files (all, or one NOTE)
-  geocidr -L DIR                    list dynamic files with expiry and size
+  geocidr [-4|-6|-a] [-r] [-d DB_DIR] [-w] [-o DIR] [-t TTL | -e WHEN] [-n NOTE] QUERY [CITY]
+  geocidr -C [-o DIR] [-n NOTE]     remove dynamic files (all, or one NOTE)
+  geocidr -L [-o DIR]               list dynamic files with expiry and size
 
 QUERY     country ISO code (FI) or English name ("Finland"), case-insensitive,
           or ASN(s): 1759, AS1759, AS1759,AS719
@@ -17,19 +17,21 @@ CITY      English city name as in MaxMind ("Breuil-Cervinia"); countries only
 
   -4 | -6 | -a  IPv4 only (default) | IPv6 only | both
   -r        countries: also match the *registered* country (output not aggregated)
-  -d DIR    GeoLite2-*.mmdb directory (default: $GEOIP_DB_DIR or /var/lib/GeoIP)
-  -o DIR    write DIR/dynamic-NOTE-YYYY-MM-DD_HHMM.cidr (UTC) instead of stdout;
-            replaces an existing file with the same NOTE
+  -d DIR    GeoLite2-*.mmdb directory (default: $GEOCIDR_DB_DIR or /var/lib/GeoIP)
+  -w        write DIR/dynamic-NOTE-YYYY-MM-DD_HHMM.cidr (UTC) instead of stdout,
+            replacing an existing file with the same NOTE; implied by -t, -e, -n
+  -o DIR    CIDR file directory (default: $GEOCIDR_CIDR_DIR or /var/lib/asnlookup)
   -t TTL    lifetime: 30m, 12h, 14d, 2w, or "never" (default 14d)
   -e WHEN   absolute expiry, anything GNU date parses ("2027-03-01 12:00 UTC")
   -n NOTE   label in the file name [A-Za-z0-9._-]; default derived from QUERY
 
 Examples:
   geocidr FI
-  geocidr -o /var/lib/asnlookup -t 2w -n ski Italy Breuil-Cervinia
-  geocidr -o /var/lib/asnlookup -e 2027-03-01 AS1759
-  geocidr -L /var/lib/asnlookup
-  geocidr -C /var/lib/asnlookup -n ski
+  geocidr -w FI                                 # dynamic-fi-<now+14d>.cidr
+  geocidr -t 2w -n ski Italy Breuil-Cervinia
+  geocidr -e 2027-03-01 AS1759
+  geocidr -L
+  geocidr -C -n ski
 EOF
   exit 2
 }
@@ -71,24 +73,26 @@ list_dynamic() { # $1 = DIR
 
 # ---- options ----------------------------------------------------------------
 shopt -s nullglob
-db_dir=${GEOIP_DB_DIR:-/var/lib/GeoIP}
+db_dir=${GEOCIDR_DB_DIR:-/var/lib/GeoIP}
 family=(--family 4)
 registered=0
-out_dir="" ttl="" when="" note="" clear_dir="" list_dir=""
+out_dir=${GEOCIDR_CIDR_DIR:-/var/lib/asnlookup}
+write=0 clear=0 list=0 ttl="" when="" note=""
 
-while getopts "46ard:o:t:e:n:C:L:h" opt; do
+while getopts "46ard:wo:t:e:n:CLh" opt; do
   case $opt in
     4) family=(--family 4) ;;
     6) family=(--family 6) ;;
     a) family=() ;;
     r) registered=1 ;;
     d) db_dir=$OPTARG ;;
+    w) write=1 ;;
     o) out_dir=$OPTARG ;;
-    t) ttl=$OPTARG ;;
-    e) when=$OPTARG ;;
-    n) note=$OPTARG ;;
-    C) clear_dir=$OPTARG ;;
-    L) list_dir=$OPTARG ;;
+    t) ttl=$OPTARG; write=1 ;;
+    e) when=$OPTARG; write=1 ;;
+    n) note=$OPTARG; write=1 ;;
+    C) clear=1 ;;
+    L) list=1 ;;
     *) usage ;;
   esac
 done
@@ -99,18 +103,16 @@ if [[ -n $note && ! $note =~ ^[A-Za-z0-9._-]+$ ]]; then
 fi
 
 # ---- management modes -------------------------------------------------------
-if [[ -n $clear_dir ]]; then
-  [[ -d $clear_dir ]] || die "$clear_dir is not a directory"
-  remove_dynamic "$clear_dir" "$note"
-  exit 0
-fi
-if [[ -n $list_dir ]]; then
-  [[ -d $list_dir ]] || die "$list_dir is not a directory"
-  list_dynamic "$list_dir"
+if (( clear || list )); then
+  (( clear + list == 1 )) || die "use either -C or -L, not both"
+  (( $# == 0 )) || die "-C and -L take no QUERY"
+  [[ -d $out_dir ]] || die "$out_dir is not a directory"
+  if (( clear )); then remove_dynamic "$out_dir" "$note"; else list_dynamic "$out_dir"; fi
   exit 0
 fi
 
 # ---- query ------------------------------------------------------------------
+(( write )) && [[ ! -d $out_dir ]] && die "$out_dir is not a directory (set -o or GEOCIDR_CIDR_DIR)"
 [[ $# -ge 1 && $# -le 2 ]] || usage
 query=$1
 city=${2:-}
@@ -159,14 +161,12 @@ run() { # $1 = one --where expression
 out=$(for w in "${wheres[@]}"; do run "$w"; done | sort -u -V)
 [[ -n $out ]] || die "no networks matched (check spelling; a city needs its country)"
 
-if [[ -z $out_dir ]]; then
-  [[ -z $ttl && -z $when && -z $note ]] || die "-t, -e and -n need -o DIR"
+if (( ! write )); then
   printf '%s\n' "$out"
   exit 0
 fi
 
 # ---- write dynamic file -----------------------------------------------------
-[[ -d $out_dir ]] || die "$out_dir is not a directory"
 [[ -n $ttl && -n $when ]] && die "use either -t or -e, not both"
 note=${note:-$default_note}
 
