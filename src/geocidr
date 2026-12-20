@@ -4,7 +4,7 @@ shopt -s extglob
 
 # geocidr: print or store CIDRs (one per line) for a country, a city or an ASN,
 # from MaxMind GeoLite2 .mmdb files via mmdbio; manage dynamic-NOTE-EXPIRY.cidr files.
-VERSION=0.2
+VERSION=0.2.1
 
 usage() {
   cat >&2 <<'EOF'
@@ -115,11 +115,10 @@ done
 shift $((OPTIND - 1))
 
 if [[ -n $note ]]; then
-  if [[ ! $note =~ ^[A-Za-z0-9._-\ ]+$ ]]; then
-    die "NOTE may only contain letters, digits, '.', '_', '-' and spaces"
-  else
-    note=${note//+( )/-}
-  fi
+  re='^[A-Za-z0-9._ -]+$'
+  [[ $note =~ $re ]] || die "NOTE may only contain letters, digits, '.', '_', '-' and spaces"
+  note=${note##+( )}; note=${note%%+( )}   # trim
+  note=${note//+( )/-}                     # inner runs of spaces -> one dash
 fi
 
 # ---- management modes -------------------------------------------------------
