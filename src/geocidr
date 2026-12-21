@@ -110,7 +110,7 @@ db_dir=${GEOCIDR_DB_DIR:-/var/lib/GeoIP}
 family=(--family 4)
 registered=0
 out_dir=${GEOCIDR_CIDR_DIR:-/var/lib/asnlookup}
-write=0 clear=0 clear_expired=0 list=0 ttl="" when="" note=""
+write=0 clear=0 list=0 ttl="" when="" note=""
 static=0
 
 while getopts "46acrsd:wo:t:e:n:CLh" opt; do
