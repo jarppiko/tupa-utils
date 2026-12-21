@@ -4,7 +4,7 @@ shopt -s extglob
 
 # geocidr: print or store CIDRs (one per line) for a country, a city or an ASN,
 # from MaxMind GeoLite2 .mmdb files via mmdbio; manage dynamic-NOTE-EXPIRY.cidr files.
-VERSION=0.2.2
+VERSION=0.3.0
 
 usage() {
   cat >&2 <<'EOF'
@@ -64,6 +64,18 @@ expiry_of() { # $1 = file name -> "YYYY-MM-DD_HHMM" or "never"
   if [[ $b =~ $stamp_re ]]; then echo "${BASH_REMATCH[2]}"; else echo never; fi
 }
 
+remove_expired() { # $1 = DIR
+  local f
+  for f in "$1"/dynamic-*.cidr; do
+    local b=${f##*/}
+    if [[ $b =~ $stamp_re ]]; then
+      exp="${BASH_REMATCH[2]}";
+      now=$(date -u +%Y%m%d%H%M)
+      (( 10#${exp//[^0-9]} > 10#$now )) &&  continue
+      rm -f -- "$f"; echo "removed: $f" >&2
+    fi
+  done
+}
 remove_dynamic() { # $1 = DIR, $2 = NOTE or "" for all, $3 = file to keep
   local f
   for f in "$1"/dynamic-*.cidr; do
@@ -98,10 +110,10 @@ db_dir=${GEOCIDR_DB_DIR:-/var/lib/GeoIP}
 family=(--family 4)
 registered=0
 out_dir=${GEOCIDR_CIDR_DIR:-/var/lib/asnlookup}
-write=0 clear=0 list=0 ttl="" when="" note=""
+write=0 clear=0 clear_expired=0 list=0 ttl="" when="" note=""
 static=0
 
-while getopts "s46ard:wo:t:e:n:CLh" opt; do
+while getopts "46acrsd:wo:t:e:n:CLh" opt; do
   case $opt in
     4) family=(--family 4) ;;
     6) family=(--family 6) ;;
@@ -121,6 +133,8 @@ while getopts "s46ard:wo:t:e:n:CLh" opt; do
 done
 shift $((OPTIND - 1))
 
+remove_expired "$out_dir"
+
 if [[ -n $note ]]; then
   re='^[A-Za-z0-9._ -]+$'
   [[ $note =~ $re ]] || die "NOTE may only contain letters, digits, '.', '_', '-' and spaces"
@@ -130,8 +144,8 @@ fi
 
 # ---- management modes -------------------------------------------------------
 if (( clear || list )); then
-  (( clear + list == 1 )) || die "use either -C or -L, not both"
-  (( $# == 0 )) || die "-C and -L take no QUERY"
+  (( clear + list == 1 )) || die "-c, -C and -L are mutually exclusive"
+  (( $# == 0 )) || die "-c, -C and -L take no QUERY"
   [[ -d $out_dir ]] || die "$out_dir is not a directory"
   if (( clear )); then
     remove_dynamic "$out_dir" "$note"
